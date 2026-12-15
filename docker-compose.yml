@@ -3,8 +3,9 @@ name: etf_scout_mcp
 services:
   etf-scout-mcp:
     container_name: etf-scout-mcp
-    # Pinned to a tag, not `:edge` — `edge` moves with every push to main and
-    # can silently change scraper/behaviour under you. Bump deliberately.
+    # `edge` moves with every push to main and can silently change
+    # scraper/behaviour under you. For stability pin a sha tag
+    # (ghcr.io/pierdom/etf-scout-mcp:sha-<commit>) and bump deliberately.
     image: ghcr.io/pierdom/etf-scout-mcp:edge
 
     # --- Build from source instead of pulling the published image ---
@@ -45,7 +46,10 @@ services:
       # proxy's network-gateway IP instead of 0.0.0.0 — e.g.
       # "172.20.0.1:8765:8765" — so the port isn't exposed on every interface
       # the host has.
-      - "8765:8765"
+      # Loopback by default: a reverse proxy on the same host reaches it, the LAN
+      # doesn't. Set ETF_SCOUT_MCP_BIND=0.0.0.0 (or a docker-gateway IP) in .env
+      # when the proxy lives elsewhere.
+      - "${ETF_SCOUT_MCP_BIND:-127.0.0.1}:8765:8765"
 
     volumes:
       # Named volume, not a host bind mount — sidesteps the uid/gid mismatch
@@ -55,10 +59,19 @@ services:
       - etf-scout-mcp-data:/data
 
     healthcheck:
-      # No public HTTP health endpoint to assert on (MCP streamable-http
-      # expects a session-bearing request, not a bare GET) — this only
-      # confirms the process is accepting TCP connections on its port.
-      test: ["CMD", "/app/.venv/bin/python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8765), timeout=3).close()"]
+      # Any HTTP answer (the 401 from the auth layer included) proves the ASGI
+      # app is serving; a hung process or closed socket fails. A bare TCP
+      # connect would pass for a wedged server.
+      test:
+        - CMD
+        - /app/.venv/bin/python
+        - -c
+        - |
+          import urllib.request, urllib.error
+          try:
+              urllib.request.urlopen("http://127.0.0.1:8765/mcp", timeout=3)
+          except urllib.error.HTTPError:
+              pass
       interval: 30s
       timeout: 5s
       retries: 3

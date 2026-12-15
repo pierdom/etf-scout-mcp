@@ -9,10 +9,12 @@ from logging.handlers import RotatingFileHandler
 from typing import Any
 
 import yfinance as yf
+from yfinance.exceptions import YFRateLimitError
 from curl_cffi import requests as cffi_requests
 
 from etf_scout_mcp.cache import cached
 from etf_scout_mcp.config import config
+from etf_scout_mcp.validation import check_symbol
 
 # ---------------------------------------------------------------------------
 # Logging — rotating file so Tuesday's 429 trail survives a restart
@@ -43,6 +45,32 @@ def _ensure_log_handler() -> None:
 _SESSION: cffi_requests.Session | None = None
 
 _RETRY_DELAYS = (1.0, 2.0, 4.0)  # seconds between attempts
+_HTTP_TIMEOUT = 15  # per Yahoo request, seconds
+_CALL_TIMEOUT = 45.0  # whole tool-level Yahoo call incl. retries, seconds
+# Bound concurrent Yahoo worker threads so a big batch (compare_stocks, get_quotes)
+# can't occupy the shared default thread pool while retries sleep.
+_THREADS = asyncio.Semaphore(8)
+
+
+def _is_transient(exc: Exception) -> bool:
+    """Worth retrying? Rate limits, timeouts, connection errors and 5xx — not a
+    404/invalid symbol or a parse error, which fail identically every time."""
+    if isinstance(exc, (YFRateLimitError, TimeoutError)):
+        return True
+    if isinstance(exc, cffi_requests.exceptions.RequestException):
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        return status is None or status == 429 or status >= 500
+    return False
+
+
+async def _run(fn: Any) -> Any:
+    """Run blocking *fn* in a worker thread, bounded in concurrency and time.
+    On timeout the caller is released; the thread finishes on its own."""
+    async with _THREADS:
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(fn), timeout=_CALL_TIMEOUT)
+        except asyncio.TimeoutError:
+            raise RuntimeError(f"Yahoo Finance timed out after {_CALL_TIMEOUT:.0f}s") from None
 
 
 def _round_money(value: Any) -> float | None:
@@ -58,11 +86,12 @@ def _round_money(value: Any) -> float | None:
 def _get_session() -> cffi_requests.Session:
     global _SESSION
     if _SESSION is None:
-        _SESSION = cffi_requests.Session(impersonate="firefox")
+        _SESSION = cffi_requests.Session(impersonate="firefox", timeout=_HTTP_TIMEOUT)
     return _SESSION
 
 
 def _ticker(symbol: str) -> yf.Ticker:
+    check_symbol(symbol)
     return yf.Ticker(symbol, session=_get_session())
 
 
@@ -75,17 +104,18 @@ def _fetch_with_retry(fn: Any, *args: Any, **kwargs: Any) -> Any:
         try:
             result = fn(*args, **kwargs)
             latency = time.monotonic() - t0
-            _log.info("ok attempt=%d latency=%.3fs fn=%s args=%s", attempt, latency, fn.__name__, args)
+            _log.info("ok attempt=%d latency=%.3fs fn=%s args=%r", attempt, latency, fn.__name__, args)
             return result
         except Exception as exc:
             latency = time.monotonic() - t0
             _log.warning(
-                "error attempt=%d latency=%.3fs fn=%s args=%s error=%r",
+                "error attempt=%d latency=%.3fs fn=%s args=%r error=%r",
                 attempt, latency, fn.__name__, args, exc,
             )
             last_exc = exc
-            if delay is not None:
-                time.sleep(delay)
+            if delay is None or not _is_transient(exc):
+                break
+            time.sleep(delay)
     raise RuntimeError(f"all retries exhausted for {fn.__name__}{args}") from last_exc
 
 
@@ -119,11 +149,11 @@ async def fetch_quote(symbol: str) -> dict[str, Any]:
             "open": _round_money(getattr(info, "open", None)),
             "day_high": _round_money(getattr(info, "day_high", None)),
             "day_low": _round_money(getattr(info, "day_low", None)),
-            "volume": getattr(info, "three_month_average_volume", None),
+            "volume": _int(getattr(info, "last_volume", None)),
             "as_of": date.today().isoformat() if price is not None else None,
         }
 
-    return await asyncio.to_thread(_inner)
+    return await _run(_inner)
 
 
 @cached(ttl_key="quote")
@@ -157,10 +187,10 @@ async def fetch_quote_book(symbol: str) -> dict[str, Any]:
             "market_state": info.get("marketState"),
         }
 
-    return await asyncio.to_thread(_inner)
+    return await _run(_inner)
 
 
-@cached(ttl_key="history")
+@cached(ttl_key="history", cache_if=bool)  # an empty series is never stored
 async def fetch_history(
     symbol: str,
     period: str = "1y",
@@ -200,7 +230,7 @@ async def fetch_history(
             })
         return rows
 
-    return await asyncio.to_thread(_inner)
+    return await _run(_inner)
 
 
 # ---------------------------------------------------------------------------
@@ -293,7 +323,7 @@ async def fetch_stock_info(symbol: str) -> dict[str, Any]:
             "analyst_count": _int(info.get("numberOfAnalystOpinions")),
         }
 
-    return await asyncio.to_thread(_inner)
+    return await _run(_inner)
 
 
 @cached(ttl_key="profile")
@@ -321,4 +351,4 @@ async def search_equities(query: str, limit: int = 10) -> list[dict[str, Any]]:
             })
         return rows[:limit]
 
-    return await asyncio.to_thread(_inner)
+    return await _run(_inner)

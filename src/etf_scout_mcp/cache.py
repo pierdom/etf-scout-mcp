@@ -68,8 +68,12 @@ class _Encoder(json.JSONEncoder):
         return super().default(obj)
 
 
-def cached(ttl_key: str) -> Callable:
-    """SQLite TTL cache for source functions returning JSON-serialisable dicts."""
+def cached(ttl_key: str, cache_if: Callable[[Any], bool] | None = None) -> Callable:
+    """SQLite TTL cache for source functions returning JSON-serialisable dicts.
+
+    cache_if: optional predicate on the result; a falsy answer returns the
+    result without storing it (e.g. don't cache an empty series for a TTL).
+    """
 
     def decorator(fn: Callable) -> Callable:
         @functools.wraps(fn)
@@ -93,6 +97,9 @@ def cached(ttl_key: str) -> Callable:
 
             _log.info("miss fn=%s ttl_key=%s key=%s", fn.__name__, ttl_key, key[:12])
             result = await fn(*args, **kwargs)
+            if cache_if is not None and not cache_if(result):
+                _log.info("skip_store fn=%s ttl_key=%s key=%s", fn.__name__, ttl_key, key[:12])
+                return result
             conn.execute(
                 "INSERT OR REPLACE INTO cache (key, value, expires_at) VALUES (?, ?, ?)",
                 (key, json.dumps(result, cls=_Encoder), now + _ttl(ttl_key)),

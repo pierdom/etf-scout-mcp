@@ -1,6 +1,8 @@
 """FastMCP instance, transport switch, and tool registration."""
 from __future__ import annotations
 
+import hmac
+
 from fastmcp import FastMCP
 from fastmcp.server.auth.auth import AccessToken, AuthProvider
 
@@ -32,7 +34,7 @@ class _StaticBearerAuth(AuthProvider):
         self._token = token
 
     async def verify_token(self, token: str) -> AccessToken | None:
-        if token == self._token:
+        if hmac.compare_digest(token.encode(), self._token.encode()):
             return AccessToken(token=token, client_id="homelab", scopes=[])
         return None
 

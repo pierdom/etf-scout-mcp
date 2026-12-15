@@ -177,8 +177,9 @@ async def test_eodhd_fundamentals_normalised(monkeypatch):
         "Technicals": {"Beta": 1.1},
     }
 
-    async def fake_get(fn, path, params):
+    async def fake_get(fn, path, params, cost=1):
         assert path == "fundamentals/SAP.XETRA"
+        assert cost == 10
         return payload
 
     monkeypatch.setattr(eodhd, "_get", fake_get)

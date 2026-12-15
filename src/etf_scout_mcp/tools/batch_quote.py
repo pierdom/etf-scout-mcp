@@ -8,6 +8,8 @@ from pydantic import Field
 
 from etf_scout_mcp.tools.quote import Quote, fetch_one
 
+_MAX_QUOTES = 50
+
 
 class QuoteResult(Quote):
     requested: str = Field(
@@ -52,12 +54,16 @@ def register(mcp: FastMCP) -> None:
         isins:   ISINs, e.g. ['IE00B4L5Y983', 'IE00BK5BQT80']. Each is
                  auto-resolved to a Yahoo ticker via OpenFIGI (Xetra preferred).
                  Can be combined with symbols.
+        At most 50 symbols and isins combined.
         include_book: When True, also fetch bid/ask/spread_bps/market_state for
                  every row — one extra Yahoo request per row (not free), only
                  populated for rows that resolve via Yahoo. See get_quote.
         """
         if not symbols and not isins:
             raise ValueError("Provide at least one of: symbols, isins")
+
+        if len(symbols or []) + len(isins or []) > _MAX_QUOTES:
+            raise ValueError(f"get_quotes accepts at most {_MAX_QUOTES} symbols and isins combined")
 
         coros = []
         for sym in (symbols or []):

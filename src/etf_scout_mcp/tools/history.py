@@ -8,6 +8,7 @@ from datetime import date
 from fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
+from etf_scout_mcp.resample import resample_ohlcv
 from etf_scout_mcp.sources import eodhd, openwebninja, yahoo
 from etf_scout_mcp.sources.openfigi import resolve_yahoo_ticker
 
@@ -300,9 +301,11 @@ def register(mcp: FastMCP) -> None:
         effective_interval = interval
         rows, source, note = await _fetch_rows(resolved_symbol, period, effective_interval)
 
+        # Coarsen locally from the bars already fetched: one upstream request,
+        # not one per interval step.
         while len(rows) > max_rows and effective_interval != _INTERVAL_ORDER[-1]:
             effective_interval = _INTERVAL_ORDER[_INTERVAL_ORDER.index(effective_interval) + 1]
-            rows, source, note = await _fetch_rows(resolved_symbol, period, effective_interval)
+            rows = resample_ohlcv(rows, effective_interval)
 
         downsampled_from = requested_interval if effective_interval != requested_interval else None
 

@@ -35,11 +35,7 @@ async def test_max_rows_triggers_coarsening_not_truncation(monkeypatch, mcp_clie
 
     async def fake_fetch_history(symbol, period="1y", interval="1d"):
         calls.append(interval)
-        if interval == "1d":
-            return _daily_bars(1300)
-        if interval == "1wk":
-            return _daily_bars(186)  # 1300/7 ish
-        return _daily_bars(43)  # 1mo
+        return _daily_bars(1300)
 
     monkeypatch.setattr(yahoo_module, "fetch_history", fake_fetch_history)
 
@@ -51,7 +47,9 @@ async def test_max_rows_triggers_coarsening_not_truncation(monkeypatch, mcp_clie
     assert data.downsampled_from == "1d"
     assert data.interval == "1wk"
     assert len(data.bars) <= 400
-    assert calls == ["1d", "1wk"]  # coarsened exactly once, no wasted extra calls
+    assert calls == ["1d"]  # one upstream request; coarsening happens locally
+    first = data.bars[0]
+    assert first.open is not None and first.high >= first.close >= first.low  # OHLC aggregated, not dropped
 
 
 async def test_no_coarsening_when_under_budget(monkeypatch, mcp_client):
@@ -72,7 +70,7 @@ async def test_no_coarsening_when_under_budget(monkeypatch, mcp_client):
 
 async def test_coarsening_stops_at_monthly_even_if_still_over_budget(monkeypatch, mcp_client):
     async def fake_fetch_history(symbol, period="1y", interval="1d"):
-        return _daily_bars(50)  # even "monthly" data here exceeds a tiny max_rows
+        return _daily_bars(1300)  # even monthly data here (~43 bars) exceeds a tiny max_rows
 
     monkeypatch.setattr(yahoo_module, "fetch_history", fake_fetch_history)
 
@@ -82,7 +80,7 @@ async def test_coarsening_stops_at_monthly_even_if_still_over_budget(monkeypatch
     data = result.data
 
     assert data.interval == "1mo"  # coarsened all the way, then gave up rather than truncate
-    assert len(data.bars) == 50  # full series returned, not cut to 10
+    assert len(data.bars) > 10  # full monthly series returned, not cut to 10
 
 
 async def test_summary_mode_returns_stats_not_bars(monkeypatch, mcp_client):

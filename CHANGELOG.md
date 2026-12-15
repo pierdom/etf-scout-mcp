@@ -6,6 +6,19 @@ produced them.
 
 ## Unreleased
 
+### Review hardening
+- **Yahoo `volume` was the 3-month average**, not the session's volume; now `last_volume`.
+- An empty Yahoo history is no longer cached for the history TTL (`cached(cache_if=...)`).
+- `get_history` coarsens locally (`resample.resample_ohlcv`, OHLC-aware) instead of re-fetching per interval.
+- Yahoo retries only transient errors (429/5xx/timeouts); permanent failures (404, bad symbol) fail at once.
+  Yahoo calls now have per-request and overall timeouts and at most 8 worker threads.
+- Security: constant-time bearer comparison; ISIN/symbol shape validation (`validation.py`) and `%r` in
+  logs against log injection; list caps (`compare_etfs` 20, `get_quotes` 50, `portfolio_xray` 50) and at
+  most 4 concurrent justETF scrapes; local per-day call budgets for EODHD (`EODHD_DAILY_LIMIT`, default 20,
+  fundamentals count 10) and OpenWebNinja (`OPENWEBNINJA_DAILY_LIMIT`); news text sanitised.
+- Docker: multi-stage image without git/uv, `.dockerignore`, loopback-by-default port bind
+  (`ETF_SCOUT_MCP_BIND`), HTTP-level healthcheck.
+
 ### Post-deploy audit fixes
 - `get_etf_profile` (and everything built on it — `portfolio_xray`, `compute_overlap`,
   `find_alternatives`) no longer fabricates a profile for an ISIN that doesn't exist on

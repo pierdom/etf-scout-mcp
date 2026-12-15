@@ -1,4 +1,5 @@
-FROM python:3.12-slim
+# --- build stage: needs git (justetf-scraping is a git dependency) and uv ---
+FROM python:3.12-slim AS build
 
 COPY --from=ghcr.io/astral-sh/uv:0.11.12 /uv /uvx /usr/local/bin/
 
@@ -13,6 +14,12 @@ RUN uv sync --frozen --no-dev --no-install-project
 # Step 2: copy source, then install the project wheel
 COPY src/ ./src/
 RUN uv sync --frozen --no-dev --no-editable
+
+# --- runtime stage: just the venv — no git, no uv, no build caches ---
+FROM python:3.12-slim
+
+WORKDIR /app
+COPY --from=build /app/.venv /app/.venv
 
 # Non-root user — uid/gid pinned (not left to useradd's auto-assignment) so
 # docker-compose.yml's `user: "1000:1000"` and volume ownership stay stable

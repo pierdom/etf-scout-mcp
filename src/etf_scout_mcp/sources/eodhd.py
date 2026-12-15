@@ -16,7 +16,9 @@ from typing import Any
 import httpx
 
 from etf_scout_mcp.cache import cached
+from etf_scout_mcp import quota
 from etf_scout_mcp.config import config
+from etf_scout_mcp.validation import check_symbol
 
 _API_URL = "https://eodhd.com/api"
 
@@ -81,14 +83,16 @@ def _num(value: Any, scale: float = 1.0) -> float | None:
         return None
 
 
-async def _get(fn_name: str, path: str, params: dict[str, Any]) -> Any:
+async def _get(fn_name: str, path: str, params: dict[str, Any], cost: int = 1) -> Any:
     """GET *path* and return parsed JSON.
 
     The API token travels as a query parameter, so httpx exceptions (whose
     message includes the full URL) are never re-raised as-is — only the
     status code reaches the logs and the caller.
     """
+    check_symbol(path.rsplit("/", 1)[-1])
     _ensure_log_handler()
+    quota.consume("EODHD", config.eodhd_daily_limit, cost)
     t0 = time.monotonic()
     query = {**params, "api_token": config.eodhd_api_key, "fmt": "json"}
     try:
@@ -210,7 +214,7 @@ async def fetch_fundamentals(symbol: str) -> dict[str, Any]:
     and it may not be included in the free plan at all, so callers should use
     this only as a last resort. Raises when EODHD has no such stock.
     """
-    data = await _get("fetch_fundamentals", f"fundamentals/{symbol}", {"filter": "General,Highlights,Valuation,Technicals"})
+    data = await _get("fetch_fundamentals", f"fundamentals/{symbol}", {"filter": "General,Highlights,Valuation,Technicals"}, cost=10)
     name = _dig(data, "General", "Name")
     if not name:
         raise RuntimeError(f"EODHD has no fundamentals for {symbol!r}")

@@ -8,6 +8,8 @@ from fastmcp import FastMCP
 from etf_scout_mcp.models import EtfSummary
 from etf_scout_mcp.sources.justetf import fetch_summary
 
+_MAX_ISINS = 20
+
 
 def register(mcp: FastMCP) -> None:
     @mcp.tool()
@@ -28,8 +30,10 @@ def register(mcp: FastMCP) -> None:
         lookup fails — a failed ISIN carries a populated `error` and null
         data fields rather than being silently dropped from the list.
 
-        isins: List of ISINs to compare, e.g. ['IE00B4L5Y983', 'IE00BK5BQT80']
+        isins: List of ISINs to compare (at most 20), e.g. ['IE00B4L5Y983', 'IE00BK5BQT80']
         """
+        if len(isins) > _MAX_ISINS:
+            raise ValueError(f"compare_etfs accepts at most {_MAX_ISINS} ISINs per call")
         results = await asyncio.gather(
             *[fetch_summary(isin) for isin in isins], return_exceptions=True
         )

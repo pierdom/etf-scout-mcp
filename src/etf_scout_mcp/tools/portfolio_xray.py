@@ -11,6 +11,7 @@ from etf_scout_mcp.sources.justetf import fetch_profile
 from etf_scout_mcp.tools.stock_profile import fetch_stock
 
 _MAX_SINGLE_NAMES = 25
+_MAX_HOLDINGS = 50
 
 
 class HoldingInput(BaseModel):
@@ -69,8 +70,10 @@ def register(mcp: FastMCP) -> None:
 
         holdings: list of {isin, weight}, e.g.
                   [{"isin": "IE00B4L5Y983", "weight": 60}, {"isin": "IE00BK5BQT80", "weight": 40}].
-                  Each weight must be >= 0.
+                  Each weight must be >= 0. At most 50 holdings.
         """
+        if len(holdings) > _MAX_HOLDINGS:
+            raise ValueError(f"portfolio_xray accepts at most {_MAX_HOLDINGS} holdings per call")
         negative = [h.isin for h in holdings if h.weight < 0]
         if negative:
             raise ValueError(

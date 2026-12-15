@@ -12,6 +12,7 @@ back as an empty `data`, which the fetchers here turn into a RuntimeError.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from datetime import date, timedelta
 from logging.handlers import RotatingFileHandler
@@ -20,7 +21,10 @@ from typing import Any
 import httpx
 
 from etf_scout_mcp.cache import cached
+from etf_scout_mcp import quota
 from etf_scout_mcp.config import config
+from etf_scout_mcp.resample import resample_ohlcv as resample  # noqa: F401  (re-export)
+from etf_scout_mcp.validation import check_symbol
 
 _API_URL = "https://api.openwebninja.com/realtime-finance-data"
 
@@ -79,6 +83,17 @@ def _int(value: Any) -> int | None:
     return int(n) if n is not None else None
 
 
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
+
+
+def _clean(text: Any, limit: int = 300) -> str | None:
+    """Third-party text headed for an LLM's context: drop control characters and
+    cap the length so a headline can't smuggle in a multi-line payload."""
+    if text is None:
+        return None
+    return " ".join(_CONTROL.sub(" ", str(text)).split())[:limit] or None
+
+
 def _iso_date(value: Any) -> str | None:
     """'2026-9-26' or '2026-11-13 16:00:00' -> '2026-09-26' / '2026-11-13'."""
     try:
@@ -94,7 +109,11 @@ async def _get(fn_name: str, path: str, params: dict[str, Any]) -> Any:
     The key travels in a header (never in the URL), but httpx exceptions are
     still never re-raised as-is: only a status/short message reaches the caller.
     """
+    for key in ("symbol", "from_symbol", "to_symbol"):
+        if key in params:
+            check_symbol(str(params[key]))
     _ensure_log_handler()
+    quota.consume("OpenWebNinja", config.openwebninja_daily_limit)
     t0 = time.monotonic()
     try:
         async with httpx.AsyncClient(timeout=20) as client:
@@ -168,21 +187,6 @@ _PERIODS: dict[str, tuple[str, int | None]] = {
 }
 
 
-def resample(bars: list[dict[str, Any]], interval: str) -> list[dict[str, Any]]:
-    """Coarsen close-only *bars* to '1wk' or '1mo' (last close wins, volume sums).
-    '1d' (or bars already coarser) is returned as-is."""
-    if interval == "1d":
-        return bars
-    groups: dict[str, dict[str, Any]] = {}
-    for b in bars:
-        y, w, _ = date.fromisoformat(b["date"]).isocalendar()
-        key = f"{y}-W{w:02d}" if interval == "1wk" else b["date"][:7]
-        prev = groups.get(key)
-        vol = (prev["volume"] or 0) + (b["volume"] or 0) if prev and (prev["volume"] or b["volume"]) else b["volume"]
-        groups[key] = {**b, "volume": vol}
-    return list(groups.values())
-
-
 @cached(ttl_key="history")
 async def fetch_history(symbol: str, period: str = "1y") -> dict[str, Any]:
     """Close-only price series for a Google-form *symbol*, by yfinance-style period.
@@ -190,7 +194,7 @@ async def fetch_history(symbol: str, period: str = "1y") -> dict[str, Any]:
     Returns {"bars": [...], "warning": str}. Bars carry date/close/volume with
     open/high/low null. Upstream granularity depends on the period (daily up to
     1y, roughly weekly beyond), which is why `interval` isn't a parameter here
-    — callers resample with resample() so the cached series is reused.
+    — callers resample with resample_ohlcv() so the cached series is reused.
     """
     api_period, trim_days = _PERIODS[period]
     d = _require(
@@ -284,9 +288,9 @@ async def fetch_news(symbol: str) -> list[dict[str, Any]]:
     d = _require(await _get("fetch_news", "stock-news", {"symbol": symbol}), "news", symbol)
     return [
         {
-            "title": n.get("article_title"),
+            "title": _clean(n.get("article_title")),
             "url": n.get("article_url"),
-            "source": n.get("source"),
+            "source": _clean(n.get("source"), 100),
             "published_at": (str(n["post_time_utc"]).replace(" ", "T") + "Z") if n.get("post_time_utc") else None,
         }
         for n in d.get("news") or []

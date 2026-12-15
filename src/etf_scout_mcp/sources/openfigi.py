@@ -11,6 +11,7 @@ import httpx
 
 from etf_scout_mcp.cache import cached
 from etf_scout_mcp.config import config
+from etf_scout_mcp.validation import check_isin
 
 _API_URL = "https://api.openfigi.com/v3/mapping"
 
@@ -52,6 +53,7 @@ async def fetch_listings(isin: str) -> list[dict[str, Any]]:
     just per exchange listing — down to one row per real exchange listing
     (figi == composite_figi marks the exchange-level composite row).
     """
+    check_isin(isin)
     _ensure_log_handler()
     t0 = time.monotonic()
     delays = [1.0, 4.0, 10.0]
@@ -64,19 +66,19 @@ async def fetch_listings(isin: str) -> list[dict[str, Any]]:
                     json=[{"idType": "ID_ISIN", "idValue": isin}],
                 )
             except Exception as exc:
-                _log.warning("error fn=fetch_listings isin=%s latency=%.3fs error=%r", isin, time.monotonic() - t0, exc)
+                _log.warning("error fn=fetch_listings isin=%r latency=%.3fs error=%r", isin, time.monotonic() - t0, exc)
                 raise
             if resp.status_code == 429:
                 if delay is None:
-                    _log.warning("error fn=fetch_listings isin=%s status=429 all retries exhausted", isin)
+                    _log.warning("error fn=fetch_listings isin=%r status=429 all retries exhausted", isin)
                     resp.raise_for_status()
-                _log.info("rate_limited fn=fetch_listings isin=%s attempt=%d retry_in=%.1fs", isin, attempt + 1, delay)
+                _log.info("rate_limited fn=fetch_listings isin=%r attempt=%d retry_in=%.1fs", isin, attempt + 1, delay)
                 await asyncio.sleep(delay)
                 continue
             try:
                 resp.raise_for_status()
             except Exception as exc:
-                _log.warning("error fn=fetch_listings isin=%s latency=%.3fs error=%r", isin, time.monotonic() - t0, exc)
+                _log.warning("error fn=fetch_listings isin=%r latency=%.3fs error=%r", isin, time.monotonic() - t0, exc)
                 raise
             break
 
@@ -86,11 +88,11 @@ async def fetch_listings(isin: str) -> list[dict[str, Any]]:
     job = results[0] if results else {}
     if "error" in job or "warning" in job:
         msg = job.get("error") or job.get("warning")
-        _log.info("ok fn=fetch_listings isin=%s no_results=True msg=%r latency=%.3fs", isin, msg, latency)
+        _log.info("ok fn=fetch_listings isin=%r no_results=True msg=%r latency=%.3fs", isin, msg, latency)
         return []
 
     rows = job.get("data", [])
-    _log.info("ok fn=fetch_listings isin=%s results=%d latency=%.3fs", isin, len(rows), latency)
+    _log.info("ok fn=fetch_listings isin=%r results=%d latency=%.3fs", isin, len(rows), latency)
 
     return [
         {

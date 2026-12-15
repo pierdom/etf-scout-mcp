@@ -19,6 +19,7 @@ from justetf_scraping.overview import load_overview
 
 from etf_scout_mcp.cache import cached
 from etf_scout_mcp.config import config
+from etf_scout_mcp.validation import check_isin
 
 # ---------------------------------------------------------------------------
 # Force a 30 s timeout on every requests.Session that justetf-scraping
@@ -236,6 +237,16 @@ def _is_leveraged(name: str | None) -> bool:
 # ---------------------------------------------------------------------------
 
 
+# At most 4 justETF scrapes in flight at once: a long ISIN list (portfolio_xray,
+# compare_etfs) must queue, not hammer justETF into blocking the server's IP.
+_SCRAPES = asyncio.Semaphore(4)
+
+
+async def _scrape(fn: Any, timeout: float) -> Any:
+    async with _SCRAPES:
+        return await asyncio.wait_for(asyncio.to_thread(fn), timeout=timeout)
+
+
 @cached(ttl_key="profile")
 async def fetch_profile(isin: str) -> dict[str, Any] | None:
     """Fetch full ETF profile for *isin* from justETF.
@@ -247,13 +258,14 @@ async def fetch_profile(isin: str) -> dict[str, Any] | None:
 
     TER is decimal (0.002 = 0.20%). fund_size_eur is in EUR (not millions).
     """
+    check_isin(isin)
     def _inner() -> dict[str, Any] | None:
         _ensure_log_handler()
         t0 = time.monotonic()
         try:
             ov = justetf_scraping.get_etf_overview(isin, include_gettex=False, expand_allocations=True)
         except Exception as exc:
-            _log.warning("error fn=get_etf_overview isin=%s latency=%.3fs error=%r", isin, time.monotonic() - t0, exc)
+            _log.warning("error fn=get_etf_overview isin=%r latency=%.3fs error=%r", isin, time.monotonic() - t0, exc)
             raise
         # get_etf_overview doesn't raise for an ISIN that doesn't exist on
         # justETF — it silently parses whatever page comes back (observed:
@@ -261,9 +273,9 @@ async def fetch_profile(isin: str) -> dict[str, Any] | None:
         # has at least these three; their joint absence is the signal that
         # this isn't a real fund page rather than a fund missing this data.
         if ov.get("ter") is None and ov.get("fund_size_eur") is None and ov.get("inception_date") is None:
-            _log.warning("not_found fn=get_etf_overview isin=%s latency=%.3fs (no ter/fund_size/inception_date)", isin, time.monotonic() - t0)
+            _log.warning("not_found fn=get_etf_overview isin=%r latency=%.3fs (no ter/fund_size/inception_date)", isin, time.monotonic() - t0)
             return None
-        _log.info("ok fn=get_etf_overview isin=%s latency=%.3fs", isin, time.monotonic() - t0)
+        _log.info("ok fn=get_etf_overview isin=%r latency=%.3fs", isin, time.monotonic() - t0)
         return {
             "isin": ov["isin"],
             "name": _normalise(ov.get("name")),
@@ -304,9 +316,9 @@ async def fetch_profile(isin: str) -> dict[str, Any] | None:
         }
 
     try:
-        profile = await asyncio.wait_for(asyncio.to_thread(_inner), timeout=45.0)
+        profile = await _scrape(_inner, 45.0)
     except asyncio.TimeoutError:
-        _log.warning("timeout fn=get_etf_overview isin=%s after 45s", isin)
+        _log.warning("timeout fn=get_etf_overview isin=%r after 45s", isin)
         raise RuntimeError(f"justETF request timed out for {isin}") from None
 
     if profile is None:
@@ -317,7 +329,7 @@ async def fetch_profile(isin: str) -> dict[str, Any] | None:
     try:
         summary = await fetch_summary(isin)
     except Exception as exc:
-        _log.warning("error fn=fetch_summary(for profile returns) isin=%s error=%r", isin, exc)
+        _log.warning("error fn=fetch_summary(for profile returns) isin=%r error=%r", isin, exc)
         summary = None
 
     # The profile scrape reads currency_hedged from a "Currency risk" row
@@ -388,23 +400,24 @@ def _row_to_summary(isin: str, row: Any, data_as_of: str) -> dict[str, Any]:
 @cached(ttl_key="profile")
 async def fetch_summary(isin: str) -> dict[str, Any] | None:
     """Fetch a lightweight summary row for a single ETF by ISIN from justETF."""
+    check_isin(isin)
     def _inner() -> dict[str, Any] | None:
         _ensure_log_handler()
         t0 = time.monotonic()
         try:
             df = load_overview(isin=isin)
         except Exception as exc:
-            _log.warning("error fn=load_overview isin=%s latency=%.3fs error=%r", isin, time.monotonic() - t0, exc)
+            _log.warning("error fn=load_overview isin=%r latency=%.3fs error=%r", isin, time.monotonic() - t0, exc)
             raise
-        _log.info("ok fn=load_overview isin=%s rows=%d latency=%.3fs", isin, len(df), time.monotonic() - t0)
+        _log.info("ok fn=load_overview isin=%r rows=%d latency=%.3fs", isin, len(df), time.monotonic() - t0)
         if df.empty:
             return None
         return _row_to_summary(df.index[0], df.iloc[0], _today())
 
     try:
-        return await asyncio.wait_for(asyncio.to_thread(_inner), timeout=45.0)
+        return await _scrape(_inner, 45.0)
     except asyncio.TimeoutError:
-        _log.warning("timeout fn=load_overview isin=%s after 45s", isin)
+        _log.warning("timeout fn=load_overview isin=%r after 45s", isin)
         raise RuntimeError(f"justETF request timed out for {isin}") from None
 
 
@@ -482,12 +495,12 @@ async def fetch_screener(
             df = load_overview(asset_class=ac, region=rg, isin=query)
         except Exception as exc:
             _log.warning(
-                "error fn=load_overview asset_class=%s region=%s query=%s latency=%.3fs error=%r",
+                "error fn=load_overview asset_class=%s region=%s query=%r latency=%.3fs error=%r",
                 ac, rg, query, time.monotonic() - t0, exc,
             )
             raise
         _log.info(
-            "ok fn=load_overview asset_class=%s region=%s query=%s rows=%d latency=%.3fs",
+            "ok fn=load_overview asset_class=%s region=%s query=%r rows=%d latency=%.3fs",
             ac, rg, query, len(df), time.monotonic() - t0,
         )
 
@@ -525,7 +538,7 @@ async def fetch_screener(
         return [_row_to_summary(isin, row, data_as_of) for isin, row in df.iterrows()]
 
     try:
-        return await asyncio.wait_for(asyncio.to_thread(_inner), timeout=60.0)
+        return await _scrape(_inner, 60.0)
     except asyncio.TimeoutError:
         _log.warning("timeout fn=load_overview asset_class=%s region=%s after 60s", asset_class, region)
         raise RuntimeError("justETF screener request timed out") from None

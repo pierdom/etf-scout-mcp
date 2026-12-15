@@ -59,7 +59,7 @@ src/etf_scout_mcp/
     └── portfolio_xray.py, compute_overlap.py, find_alternatives.py
 ```
 
-**The 13 MCP tools:** `get_etf_profile`, `search_etfs`, `compare_etfs`, `get_quote`, `get_quotes`, `get_history`, `get_etf_listings`, `portfolio_xray`, `compute_overlap`, `find_alternatives`, plus the stock tools `get_stock_profile`, `compare_stocks`, `search_stocks`, and the OpenWebNinja-only tools `get_financials`, `get_stock_news`, `get_fx_rate` (these error clearly when `OPENWEBNINJA_API_KEY` is unset).
+**The 16 MCP tools:** `get_etf_profile`, `search_etfs`, `compare_etfs`, `get_quote`, `get_quotes`, `get_history`, `get_etf_listings`, `portfolio_xray`, `compute_overlap`, `find_alternatives`, plus the stock tools `get_stock_profile`, `compare_stocks`, `search_stocks`, and the OpenWebNinja-only tools `get_financials`, `get_stock_news`, `get_fx_rate` (these error clearly when `OPENWEBNINJA_API_KEY` is unset).
 
 **Stocks:** quote/history/listings are instrument-agnostic (any Yahoo ticker or ISIN). `get_stock_profile` tries Yahoo `.info` → OpenWebNinja overview → EODHD fundamentals (each with fewer fields; an unrecognised Yahoo ticker skips the fallbacks to save quota); `portfolio_xray` treats an ISIN unknown to justETF as a stock. Unlike ETF models, stock money fields are in the stock's own currency (not EUR) and ratios are percent. `compute_overlap` and `find_alternatives` remain ETF-only.
 
@@ -70,6 +70,8 @@ src/etf_scout_mcp/
 **OpenWebNinja:** symbols are Google-form (`SAP:ETR`, `IWDA:AMS`; bare US tickers work) — `to_google_symbol()` maps Yahoo suffixes, and unmapped suffixes just skip this source. An unknown symbol returns an empty `data` upstream (not an error), which the source turns into a `RuntimeError`. History is close+volume only (open/high/low null), daily up to 1y and coarser beyond; `resample()` coarsens to the requested interval. Quotes carry no currency. `tests/conftest.py` forces the key off for the suite. The key goes in an `x-api-key` header; still never surface raw httpx exceptions.
 
 **EODHD:** free tier is 20 calls/day, so `tests/conftest.py` forces the key off for the suite. The token is a URL query param — never surface raw httpx exceptions from `sources/eodhd.py` (they embed the URL).
+
+**Input hygiene:** ISINs/symbols are shape-checked in the source layer (`validation.py`) and logged with `%r`; list-taking tools are capped; justETF scrapes are semaphore-limited; `@cached(cache_if=...)` skips storing e.g. empty series.
 
 **Adding a new tool:** Create `tools/new_tool.py` with a `register(mcp: FastMCP) -> None` function, then call `new_tool.register(mcp)` in `server.py`. Tools are registered at import time so `fastmcp inspect/dev` sees them without calling `main()`.
 
@@ -91,6 +93,8 @@ src/etf_scout_mcp/
 | `OPENFIGI_API_KEY` | — | Optional; raises rate limit from 25/min to 25/6s |
 | `OPENWEBNINJA_API_KEY` | — | Optional; enables `get_financials`/`get_stock_news`/`get_fx_rate` and the OpenWebNinja fallback (needs a subscription to *Real-Time Finance Data*) |
 | `EODHD_API_KEY` | — | Optional; enables the EODHD quote/history fallback |
+| `EODHD_DAILY_LIMIT` / `OPENWEBNINJA_DAILY_LIMIT` | `20` / `0` | Local per-day call budgets (`quota.py`); 0 = unlimited |
+| `ETF_SCOUT_MCP_BIND` | `127.0.0.1` | docker-compose only: published interface |
 
 Copy `.env.example` to `.env` before running with HTTP transport. `OIDC_*` vars (optional,
 `http` transport only) enable OAuth login for clients that require it — see README.

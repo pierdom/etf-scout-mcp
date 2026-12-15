@@ -61,3 +61,13 @@ def _no_eodhd(monkeypatch):
     monkeypatch.setattr(config, "eodhd_api_key", None)
     # Same for OpenWebNinja: a developer's real key must never cause live calls.
     monkeypatch.setattr(config, "openwebninja_api_key", None)
+
+
+@pytest.fixture(autouse=True)
+def _no_quota(monkeypatch):
+    """Daily-budget accounting writes to the cache DB; keep it off except in
+    the tests that exercise it."""
+    from etf_scout_mcp.config import config
+
+    monkeypatch.setattr(config, "eodhd_daily_limit", 0)
+    monkeypatch.setattr(config, "openwebninja_daily_limit", 0)

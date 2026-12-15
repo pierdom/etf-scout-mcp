@@ -69,6 +69,13 @@ class Config:
     openwebninja_api_key: str | None = field(
         default_factory=lambda: os.getenv("OPENWEBNINJA_API_KEY") or None
     )
+    # Local per-day call budgets (0 = unlimited). EODHD's free tier is 20 calls/day.
+    eodhd_daily_limit: int = field(
+        default_factory=lambda: int(os.getenv("EODHD_DAILY_LIMIT", "20"))
+    )
+    openwebninja_daily_limit: int = field(
+        default_factory=lambda: int(os.getenv("OPENWEBNINJA_DAILY_LIMIT", "0"))
+    )
     # OIDC / remote OAuth (for hosting behind a reverse proxy, e.g. Claude apps).
     # When config_url/client_id/client_secret/base_url are all set, the server exposes a
     # DCR-compliant OAuth interface (FastMCP OIDCProxy) brokered to the upstream IdP.
